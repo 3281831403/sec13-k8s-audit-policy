@@ -22,6 +22,7 @@ VERBS = (
     "proxy",
 )
 REDACT = ("data", "password", "secret", "token", "credentials", "private_key")
+_REDACT_SET = frozenset(REDACT)
 MAX_RULES = 12
 MAX_ITEMS = 4
 MAX_NAMES = 3
@@ -184,7 +185,7 @@ def normalize_request(raw):
     if raw["stage"] not in PHASES:
         raise ValueError(ERROR)
     verb = raw["verb"]
-    if not isinstance(verb, str) or verb.lower() not in VERBS:
+    if not isinstance(verb, str) or verb not in VERBS:
         raise ValueError(ERROR)
     resource = raw["resource"]
     if not isinstance(resource, dict):
@@ -221,7 +222,7 @@ def normalize_request(raw):
 
 
 def _verbs_match(verbs, verb):
-    return verb in verbs
+    return WILDCARD in verbs or verb in verbs
 
 
 def _resources_match(resources, request):
@@ -230,6 +231,8 @@ def _resources_match(resources, request):
         if row["group"] not in (WILDCARD, resource["group"]):
             continue
         if row["resource"] != WILDCARD and row["resource"] != resource["resource"]:
+            continue
+        if "resourceNames" in row and resource["name"] not in row["resourceNames"]:
             continue
         return True
     return False
@@ -250,7 +253,7 @@ def _urls_match(patterns, url):
 def _namespaces_match(namespaces, request):
     namespace = request["resource"]["namespace"]
     if not namespace:
-        return True
+        return False
     return namespace in namespaces or WILDCARD in namespaces
 
 
@@ -281,7 +284,7 @@ def _rule_matches(rule, request):
         checks.append(_users_match(rule["users"], request))
     if "groups" in rule:
         checks.append(_groups_match(rule["groups"], request))
-    return any(checks)
+    return all(checks)
 
 
 def match_rule(parsed, request):
@@ -293,6 +296,7 @@ def match_rule(parsed, request):
     for index, rule in enumerate(parsed["rules"]):
         if _rule_matches(rule, request):
             found = index
+            break
     if found is None:
         return {
             "state": "matched",
@@ -334,9 +338,9 @@ def apply_stages(matched, stage):
     if matched["default"]:
         return _dropped("no_rule", "None")
     rule = matched["rule"]
-    if stage in rule.get("omitStages", []) and False:
+    if stage in rule.get("omitStages", []):
         return _dropped("omit_stage", rule["level"])
-    if rule["level"] == "Missing":
+    if rule["level"] == "None":
         return _dropped("level_none", rule["level"])
     state = dict(matched)
     state["state"] = "staged"
@@ -354,7 +358,7 @@ def _walk(value, depth):
         out = {}
         for key in sorted(value):
             text = _label(key, 64)
-            if text in REDACT:
+            if text.lower() in _REDACT_SET:
                 out[text] = "REDACTED"
             else:
                 out[text] = _walk(value[key], depth + 1)
@@ -377,6 +381,7 @@ def _audit_id(request):
             "name": request["resource"]["name"],
             "namespace": request["resource"]["namespace"],
             "resource": request["resource"]["resource"],
+            "stage": request["stage"],
             "verb": request["verb"],
         },
         sort_keys=True,
